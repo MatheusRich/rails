@@ -1,3 +1,27 @@
+*   Add `full_error_messages_for(model, attribute)` helper.
+
+    Returns the same shape as `Errors#full_messages_for`. Entries are marked
+    `html_safe` when the resolved I18n key ends in `_html`, matching the
+    `_html` convention used by the `translate` helper.
+
+    ```yaml
+    en:
+      errors:
+        messages:
+          taken_html: "has <em>already</em> been taken"
+    ```
+
+    ```ruby
+    user.errors.add(:name, :taken_html)
+    full_error_messages_for(user, :name)
+    # => ["Name has <em>already</em> been taken"]   # html_safe entry
+    ```
+
+    Interpolation values and the attribute name are HTML-escaped first, so
+    user-supplied content can't break out into markup.
+
+    *Matheus Richard*
+
 *   Add `f.datalist` to `FormBuilder`
 
     Example:

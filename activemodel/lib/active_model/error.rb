@@ -12,56 +12,21 @@ module ActiveModel
 
     class_attribute :i18n_customize_full_message, default: false
 
-    def self.full_message(attribute, message, base) # :nodoc:
+    def self.full_message(attribute, message, base, &translator) # :nodoc:
       return message if attribute == :base
 
-      base_class = base.class
-      attribute = attribute.to_s
+      translator ||= I18n.method(:translate)
+      keys = i18n_format_keys_for(attribute, base.class)
+      attr_name = humanized_attribute(attribute, base)
 
-      if i18n_customize_full_message && base_class.respond_to?(:i18n_scope)
-        attribute = attribute.remove(/\[\d+\]/)
-        parts = attribute.split(".")
-        attribute_name = parts.pop
-        namespace = parts.join("/") unless parts.empty?
-        attributes_scope = "#{base_class.i18n_scope}.errors.models"
-
-        if namespace
-          defaults = base_class.lookup_ancestors.map do |klass|
-            [
-              :"#{attributes_scope}.#{klass.model_name.i18n_key}/#{namespace}.attributes.#{attribute_name}.format",
-              :"#{attributes_scope}.#{klass.model_name.i18n_key}/#{namespace}.format",
-            ]
-          end
-        else
-          defaults = base_class.lookup_ancestors.map do |klass|
-            [
-              :"#{attributes_scope}.#{klass.model_name.i18n_key}.attributes.#{attribute_name}.format",
-              :"#{attributes_scope}.#{klass.model_name.i18n_key}.format",
-            ]
-          end
-        end
-
-        defaults.flatten!
-      else
-        defaults = []
-      end
-
-      defaults << :"errors.format"
-      defaults << "%{attribute} %{message}"
-
-      attr_name = attribute.remove(/\.base\z/).tr(".", "_").humanize
-      attr_name = base_class.human_attribute_name(attribute, {
-        default: attr_name,
-        base: base,
-      })
-
-      I18n.t(defaults.shift,
-        default:  defaults,
+      translator.call(keys.shift,
+        default:   keys + ["%{attribute} %{message}"],
         attribute: attr_name,
         message:   message)
     end
 
-    def self.generate_message(attribute, type, base, options) # :nodoc:
+    def self.generate_message(attribute, type, base, options, &translator) # :nodoc:
+      translator ||= I18n.method(:translate)
       type = options.delete(:message) if options[:message].is_a?(Symbol)
       value = (attribute != :base ? base.read_attribute_for_validation(attribute) : nil)
 
@@ -83,7 +48,7 @@ module ActiveModel
         defaults << :"#{i18n_scope}.errors.messages.#{type}"
 
         catch(:exception) do
-          translation = I18n.translate(defaults.first, **options, default: defaults.drop(1), throw: true)
+          translation = translator.call(defaults.first, **options, default: defaults.drop(1), throw: true)
           return translation unless translation.nil?
         end unless options[:message]
       else
@@ -97,7 +62,49 @@ module ActiveModel
       defaults = options.delete(:message) if options[:message]
       options[:default] = defaults
 
-      I18n.translate(key, **options)
+      translator.call(key, **options)
+    end
+
+    def self.i18n_format_keys_for(attribute, base_class) # :nodoc:
+      attribute = attribute.to_s
+
+      if i18n_customize_full_message && base_class.respond_to?(:i18n_scope)
+        attribute = attribute.remove(/\[\d+\]/)
+        parts = attribute.split(".")
+        attribute_name = parts.pop
+        namespace = parts.join("/") unless parts.empty?
+        attributes_scope = "#{base_class.i18n_scope}.errors.models"
+
+        keys = base_class.lookup_ancestors.flat_map do |klass|
+          if namespace
+            [
+              :"#{attributes_scope}.#{klass.model_name.i18n_key}/#{namespace}.attributes.#{attribute_name}.format",
+              :"#{attributes_scope}.#{klass.model_name.i18n_key}/#{namespace}.format",
+            ]
+          else
+            [
+              :"#{attributes_scope}.#{klass.model_name.i18n_key}.attributes.#{attribute_name}.format",
+              :"#{attributes_scope}.#{klass.model_name.i18n_key}.format",
+            ]
+          end
+        end
+      else
+        keys = []
+      end
+
+      keys << :"errors.format"
+    end
+
+    def self.humanized_attribute(attribute, base) # :nodoc:
+      base_class = base.class
+      attribute = attribute.to_s
+      # Indexed-attribute stripping is only enabled with i18n_customize_full_message,
+      # because non-customized full messages need the original attribute (with index)
+      # to flow into the user-facing label unchanged.
+      attribute = attribute.remove(/\[\d+\]/) if i18n_customize_full_message && base_class.respond_to?(:i18n_scope)
+
+      default = attribute.remove(/\.base\z/).tr(".", "_").humanize
+      base_class.human_attribute_name(attribute, { default: default, base: base })
     end
 
     def initialize(base, attribute, type = :invalid, **options)
@@ -132,10 +139,10 @@ module ActiveModel
     #   error = ActiveModel::Error.new(person, :name, :too_short, count: 5)
     #   error.message
     #   # => "is too short (minimum is 5 characters)"
-    def message
+    def message(&block)
       case raw_type
       when Symbol
-        self.class.generate_message(attribute, raw_type, @base, options.except(*CALLBACKS_OPTIONS))
+        self.class.generate_message(attribute, raw_type, @base, options.except(*CALLBACKS_OPTIONS), &block)
       else
         raw_type
       end
@@ -156,8 +163,9 @@ module ActiveModel
     #   error = ActiveModel::Error.new(person, :name, :too_short, count: 5)
     #   error.full_message
     #   # => "Name is too short (minimum is 5 characters)"
-    def full_message
-      self.class.full_message(attribute, message, @base)
+    def full_message(&block)
+      msg = block ? message(&block) : message
+      self.class.full_message(attribute, msg, @base, &block)
     end
 
     # See if error matches provided +attribute+, +type+, and +options+.

@@ -169,4 +169,148 @@ class ActiveModelHelperTest < ActionView::TestCase
   ensure
     ActionView::Base.field_error_proc = old_proc if old_proc
   end
+
+  # full_error_messages_for
+
+  def with_error_translations(translations)
+    old_load_path, old_backend = I18n.load_path.dup, I18n.backend
+    I18n.load_path.clear
+    I18n.backend = I18n::Backend::Simple.new
+    I18n.backend.store_translations("en", translations)
+    yield
+  ensure
+    I18n.load_path.replace old_load_path
+    I18n.backend = old_backend
+    I18n.backend.reload!
+  end
+
+  def test_full_error_messages_for_returns_empty_array_when_attribute_has_no_errors
+    assert_equal [], full_error_messages_for(@post, :missing)
+  end
+
+  def test_full_error_messages_for_returns_plain_strings_for_non_html_keys
+    messages = full_error_messages_for(@post, :author_name)
+    assert_equal ["Author name can't be empty"], messages
+    assert_not messages.first.html_safe?
+  end
+
+  def test_full_error_messages_for_returns_html_safe_strings_for_html_keys
+    with_error_translations(errors: { messages: { taken_html: "has <em>already</em> been taken" } }) do
+      post = Post.new
+      post.errors.add(:author_name, :taken_html)
+
+      messages = full_error_messages_for(post, :author_name)
+      assert_equal ["Author name has <em>already</em> been taken"], messages
+      assert messages.first.html_safe?
+    end
+  end
+
+  def test_full_error_messages_for_html_escapes_interpolation_values_for_html_keys
+    with_error_translations(errors: { messages: { invalid_html: "is not valid: %{value}" } }) do
+      post = Post.new
+      post.errors.add(:author_name, :invalid_html, value: "<script>alert('xss')</script>")
+
+      messages = full_error_messages_for(post, :author_name)
+      assert_equal ["Author name is not valid: &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;"], messages
+      assert messages.first.html_safe?
+    end
+  end
+
+  def test_full_error_messages_for_html_escapes_attribute_name_when_message_is_html_safe
+    with_error_translations(errors: { messages: { taken_html: "is taken" } }) do
+      post = Post.new
+      post.errors.add(:author_name, :taken_html)
+
+      Post.stub(:human_attribute_name, ->(*, **) { "<unsafe>" }) do
+        messages = full_error_messages_for(post, :author_name)
+        assert_equal ["&lt;unsafe&gt; is taken"], messages
+        assert messages.first.html_safe?
+      end
+    end
+  end
+
+  def test_full_error_messages_for_treats_literal_message_string_as_plain
+    post = Post.new
+    post.errors.add(:author_name, message: "<em>literal</em>")
+
+    messages = full_error_messages_for(post, :author_name)
+    assert_equal ["Author name <em>literal</em>"], messages
+    assert_not messages.first.html_safe?
+  end
+
+  def test_full_error_messages_for_returns_multiple_entries_with_per_entry_safety
+    with_error_translations(errors: { messages: { taken_html: "is <em>taken</em>" } }) do
+      post = Post.new
+      post.errors.add(:author_name, "can't be empty")
+      post.errors.add(:author_name, :taken_html)
+
+      messages = full_error_messages_for(post, :author_name)
+      assert_equal 2, messages.size
+      assert_not messages[0].html_safe?
+      assert messages[1].html_safe?
+    end
+  end
+
+  def test_full_error_messages_for_returns_message_without_attribute_for_base_errors
+    with_error_translations(errors: { messages: { broken_html: "the system is <strong>broken</strong>" } }) do
+      post = Post.new
+      post.errors.add(:base, :broken_html)
+
+      messages = full_error_messages_for(post, :base)
+      assert_equal ["the system is <strong>broken</strong>"], messages
+      assert messages.first.html_safe?
+    end
+  end
+
+  def test_full_error_messages_for_uses_message_string_only_as_fallback_for_first_key
+    # When the first model-scoped key resolves, it wins over options[:message].
+    # Mirrors ActiveModel::Error.generate_message behavior.
+    with_error_translations(activemodel: {
+      errors: { models: { "active_model_helper_test/post": { attributes: { author_name: { invalid: "is broken" } } } } }
+    }) do
+      post = Post.new
+      post.errors.add(:author_name, message: "literal")
+
+      assert_equal ["Author name is broken"], full_error_messages_for(post, :author_name)
+    end
+  end
+
+  def test_full_error_messages_for_passes_default_to_human_attribute_name
+    post = Post.new
+    post.errors.add(:author_name, "is bad")
+
+    Post.stub(:human_attribute_name, ->(_attr, options = {}) { "#{options[:default]} (overridden)" }) do
+      assert_equal ["Author name (overridden) is bad"], full_error_messages_for(post, :author_name)
+    end
+  end
+
+  def test_full_error_messages_for_with_i18n_customize_full_message_and_html_message
+    original = ActiveModel::Error.i18n_customize_full_message
+    ActiveModel::Error.i18n_customize_full_message = true
+
+    with_error_translations(activemodel: {
+      errors: {
+        models: { "active_model_helper_test/post": { attributes: { author_name: { format: "[%{attribute}: %{message}]" } } } },
+        messages: { taken_html: "is <em>taken</em>" },
+      },
+    }) do
+      post = Post.new
+      post.errors.add(:author_name, :taken_html)
+
+      messages = full_error_messages_for(post, :author_name)
+      assert_equal ["[Author name: is <em>taken</em>]"], messages
+      assert messages.first.html_safe?
+    end
+  ensure
+    ActiveModel::Error.i18n_customize_full_message = original
+  end
+
+  def test_full_error_messages_for_does_not_mark_html_safe_when_raw_type_is_a_string
+    post = Post.new
+    post.errors.add(:author_name, "<em>not html safe</em>")
+
+    messages = full_error_messages_for(post, :author_name)
+    assert_equal ["Author name <em>not html safe</em>"], messages
+    assert_not messages.first.html_safe?
+  end
 end

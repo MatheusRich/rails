@@ -275,6 +275,45 @@ class ErrorTest < ActiveModel::TestCase
     assert_equal "foo.base press the button", error.full_message
   end
 
+  # message with translator block
+
+  test "message yields each I18n call to the given block" do
+    error = ActiveModel::Error.new(Manager.new, :name, :blank)
+    yielded = []
+    error.message do |key, **options|
+      yielded << [key, options]
+      "translated"
+    end
+    assert_equal "translated", error.message { |key, **options| "translated" }
+    assert_includes yielded.map(&:first),
+      :"activemodel.errors.models.error_test/manager.attributes.name.blank"
+  end
+
+  test "message ignores the block when raw_type is not a Symbol" do
+    error = ActiveModel::Error.new(Person.new, :name, "is bad")
+    assert_equal "is bad", error.message { |_, **_| "should not run" }
+  end
+
+  # full_message with translator block
+
+  test "full_message yields each I18n call (message lookup and format wrap) to the given block" do
+    error = ActiveModel::Error.new(Manager.new, :name, :blank)
+    yielded_keys = []
+    error.full_message do |key, **options|
+      yielded_keys << key
+      I18n.translate(key, **options)
+    end
+    # The chain includes the message lookup (one or two calls, depending on
+    # whether the model-scoped chain resolves) and the errors.format wrap.
+    assert_includes yielded_keys, :"errors.format"
+    assert(yielded_keys.any? { |k| k.to_s.include?(".blank") })
+  end
+
+  test "full_message returns its current behavior when no block is given" do
+    error = ActiveModel::Error.new(Person.new, :name, :blank)
+    assert_equal "name can't be blank", error.full_message
+  end
+
   # initialize_dup
 
   test "duped error has independent options" do
